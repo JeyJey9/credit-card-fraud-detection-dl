@@ -86,3 +86,87 @@ class FraudMLP(nn.Module):
         with torch.no_grad():
             logits = self.forward(x)
             return torch.sigmoid(logits)
+
+
+class ResidualBlock(nn.Module):
+    """
+    Pre-activation Residual Block for tabular deep learning (Gorishniy et al., NeurIPS 2021):
+        x + Dropout(Linear(Dropout(Activation(Linear(LayerNorm(x))))))
+    """
+
+    def __init__(self, hidden_dim: int, dropout: float = 0.25, activation: str = "silu"):
+        super().__init__()
+        act_cls = ACTIVATIONS.get(activation.lower(), nn.SiLU)
+        self.block = nn.Sequential(
+            nn.LayerNorm(hidden_dim),
+            nn.Linear(hidden_dim, hidden_dim),
+            act_cls(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.Dropout(dropout),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.block(x)
+
+
+class TabularResNet(nn.Module):
+    """
+    Residual Network for tabular fraud classification with input projection,
+    stacked pre-activation ResidualBlocks, final LayerNorm, and prior bias initialization.
+    """
+
+    def __init__(
+        self,
+        input_dim: int = 30,
+        hidden_dim: int = 128,
+        num_blocks: int = 3,
+        dropout: float = 0.25,
+        activation: str = "silu",
+        prior_prob: float = None,
+    ):
+        super().__init__()
+        self.input_dim = input_dim
+        self.hidden_dim = hidden_dim
+        self.num_blocks = num_blocks
+        self.dropout = dropout
+        self.activation_name = activation.lower()
+
+        self.input_proj = nn.Linear(input_dim, hidden_dim)
+        self.blocks = nn.ModuleList([
+            ResidualBlock(hidden_dim=hidden_dim, dropout=dropout, activation=activation)
+            for _ in range(num_blocks)
+        ])
+        act_cls = ACTIVATIONS.get(self.activation_name, nn.SiLU)
+        self.head = nn.Sequential(
+            nn.LayerNorm(hidden_dim),
+            act_cls(),
+            nn.Linear(hidden_dim, 1),
+        )
+        self._init_weights(prior_prob)
+
+    def _init_weights(self, prior_prob: float = None) -> None:
+        for m in self.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.kaiming_normal_(m.weight, nonlinearity="relu")
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+            elif isinstance(m, nn.LayerNorm):
+                nn.init.ones_(m.weight)
+                nn.init.zeros_(m.bias)
+
+        if prior_prob is not None and 0.0 < prior_prob < 1.0:
+            bias_val = -math.log((1.0 - prior_prob) / prior_prob)
+            nn.init.constant_(self.head[-1].bias, bias_val)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.input_proj(x)
+        for blk in self.blocks:
+            h = blk(h)
+        logits = self.head(h)
+        return logits.squeeze(-1)
+
+    def predict_proba(self, x: torch.Tensor) -> torch.Tensor:
+        self.eval()
+        with torch.no_grad():
+            return torch.sigmoid(self.forward(x))

@@ -30,7 +30,9 @@ MODEL_COLORS = {
     "Weighted MLP (Cost-Sensitive)": "#F59E0B",
     "Focal Loss MLP": "#3B82F6",
     "Optuna Focal MLP": "#10B981",
+    "Tabular ResNet (Focal)": "#EC4899",
     "XGBoost (Baseline)": "#8B5CF6",
+    "Hybrid Ensemble (MLP+XGB)": "#0F766E",
 }
 
 
@@ -277,17 +279,26 @@ def plot_pr_and_roc_curves(
 
 
 def plot_confusion_matrices(metrics_dict: Dict[str, Dict[str, Any]], out_path: str) -> None:
-    """Generates Figure 5: Confusion Matrices across all 5 evaluated models on Test Set."""
+    """Generates Figure 5: Confusion Matrices across all evaluated models on Test Set."""
     model_names = list(metrics_dict.keys())
     n_models = len(model_names)
-    fig, axes = plt.subplots(1, n_models, figsize=(3.4 * n_models, 3.8))
-    if n_models == 1:
-        axes = [axes]
+    if n_models <= 5:
+        nrows, ncols = 1, n_models
+        fig, axes = plt.subplots(nrows, ncols, figsize=(3.4 * ncols, 3.8))
+        axes_flat = [axes] if n_models == 1 else list(axes)
+    else:
+        ncols = 4
+        nrows = int(np.ceil(n_models / ncols))
+        fig, axes = plt.subplots(nrows, ncols, figsize=(3.6 * ncols, 3.6 * nrows))
+        axes_flat = list(axes.ravel())
 
-    for ax, name in zip(axes, model_names):
+    for idx, ax in enumerate(axes_flat):
+        if idx >= n_models:
+            ax.axis("off")
+            continue
+        name = model_names[idx]
         m = metrics_dict[name]
         cm = np.array([[m["tn"], m["fp"]], [m["fn"], m["tp"]]])
-        # Plot log-scaled colors so both 42,640+ TN and ~60 TP are clearly shaded
         cm_log = np.log1p(cm)
         sns.heatmap(
             cm_log,
@@ -315,15 +326,15 @@ def plot_confusion_matrices(metrics_dict: Dict[str, Dict[str, Any]], out_path: s
                     fontweight="bold",
                     fontsize=10.5,
                 )
-        ax.set_title(f"{name}\n(F1={m['f1']:.3f}, τ*={m['threshold']:.2f})", fontsize=10, fontweight="bold")
-        ax.set_xticklabels(["Pred Legit (0)", "Pred Fraud (1)"], fontsize=9)
-        ax.set_yticklabels(["True Legit (0)", "True Fraud (1)"], fontsize=9, rotation=0)
+        ax.set_title(f"{name}\n(F1={m['f1']:.3f}, τ*={m['threshold']:.2f})", fontsize=9.8, fontweight="bold")
+        ax.set_xticklabels(["Pred Legit (0)", "Pred Fraud (1)"], fontsize=8.8)
+        ax.set_yticklabels(["True Legit (0)", "True Fraud (1)"], fontsize=8.8, rotation=0)
 
     fig.suptitle(
         "Test Set Confusion Matrices at Validation-Calibrated Thresholds (N_test = 42,722 | 74 Frauds)",
         fontsize=13,
         fontweight="bold",
-        y=1.04,
+        y=1.02,
     )
     plt.tight_layout()
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -526,4 +537,259 @@ def plot_shap_explanations(
     plt.tight_layout()
     os.makedirs(os.path.dirname(local_out_path), exist_ok=True)
     plt.savefig(local_out_path)
+    plt.close(fig)
+
+
+def plot_temporal_vs_random(
+    random_metrics: Dict[str, Dict[str, Any]],
+    temporal_metrics: Dict[str, Dict[str, Any]],
+    out_path: str,
+) -> None:
+    """Generates Figure 10: Random Stratified Split vs. Chronological (Temporal) Split comparison."""
+    models = [m for m in temporal_metrics.keys() if m in random_metrics]
+    x = np.arange(len(models))
+    w = 0.36
+
+    fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.4))
+
+    for ax, metric_key, title, ylabel in [
+        (axes[0], "pr_auc", "(a) Test PR-AUC: Random Stratified vs. Chronological Split", "Test PR-AUC"),
+        (axes[1], "f1", "(b) Test F1 (Calibrated τ*): Random Stratified vs. Chronological Split", "Test F1-Score"),
+    ]:
+        rand_vals = [random_metrics[m][metric_key] for m in models]
+        temp_vals = [temporal_metrics[m][metric_key] for m in models]
+
+        b1 = ax.bar(x - w / 2, rand_vals, w, label="Random Stratified Split (70/15/15)", color="#2563EB", edgecolor="black")
+        b2 = ax.bar(x + w / 2, temp_vals, w, label="Chronological Split (Concept Drift)", color="#F97316", edgecolor="black")
+
+        ax.set_title(title, fontsize=11.5, fontweight="bold")
+        ax.set_ylabel(ylabel)
+        ax.set_xticks(x)
+        ax.set_xticklabels([m.replace(" (", "\n(") for m in models], fontsize=8.8)
+        ax.set_ylim(0.45, 1.02)
+        ax.legend(frameon=True, loc="lower left")
+        ax.grid(axis="y", linestyle="--")
+
+        for bar in b1:
+            h = bar.get_height()
+            ax.text(bar.get_x() + bar.get_width() / 2, h + 0.01, f"{h:.3f}", ha="center", va="bottom", fontsize=8.2, fontweight="bold")
+        for bar in b2:
+            h = bar.get_height()
+            ax.text(bar.get_x() + bar.get_width() / 2, h + 0.01, f"{h:.3f}", ha="center", va="bottom", fontsize=8.2, fontweight="bold")
+
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    plt.savefig(out_path)
+    plt.close(fig)
+
+
+def plot_kfold_cv_results(cv_summary_df: pd.DataFrame, out_path: str) -> None:
+    """Generates Figure 11: 5-Fold Stratified Cross-Validation (Mean +/- Std) across models."""
+    models = cv_summary_df["Model"].tolist()
+    x = np.arange(len(models))
+    colors = [MODEL_COLORS.get(m, "#3B82F6") for m in models]
+
+    fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.4))
+
+    for ax, mean_col, std_col, title, ylabel in [
+        (axes[0], "CV_PR_AUC_Mean", "CV_PR_AUC_Std", "(a) 5-Fold Stratified CV: PR-AUC (Mean ± Std)", "PR-AUC"),
+        (axes[1], "CV_F1_Mean", "CV_F1_Std", "(b) 5-Fold Stratified CV: Calibrated F1-Score (Mean ± Std)", "F1-Score"),
+    ]:
+        means = cv_summary_df[mean_col].values
+        stds = cv_summary_df[std_col].values
+        bars = ax.bar(x, means, yerr=stds, capsize=6, color=colors, edgecolor="black", alpha=0.9, width=0.58)
+        ax.set_title(title, fontsize=11.5, fontweight="bold")
+        ax.set_ylabel(ylabel)
+        ax.set_xticks(x)
+        ax.set_xticklabels([m.replace(" (", "\n(") for m in models], fontsize=8.8)
+        ax.set_ylim(0.65, 0.96)
+        ax.grid(axis="y", linestyle="--")
+        for bar, mu, sd in zip(bars, means, stds):
+            ax.text(
+                bar.get_x() + bar.get_width() / 2,
+                mu + sd + 0.008,
+                f"{mu:.3f}\n±{sd:.3f}",
+                ha="center",
+                va="bottom",
+                fontsize=8.2,
+                fontweight="bold",
+            )
+
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    plt.savefig(out_path)
+    plt.close(fig)
+
+
+def plot_financial_cost_analysis(
+    fin_df: pd.DataFrame,
+    sensitivity_data: Dict[str, List[float]],
+    fp_cost_grid: List[float],
+    out_path: str,
+) -> None:
+    """Generates Figure 12: Cost-Sensitive Financial Evaluation in EUR and FP cost sensitivity."""
+    fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.4))
+
+    # Panel A: Total Cost (EUR) at F1-optimal vs Cost-optimal threshold (C_FP = 10 EUR)
+    ax = axes[0]
+    models = fin_df["Model"].tolist()
+    x = np.arange(len(models))
+    w = 0.36
+    cost_f1 = fin_df["Total_Cost_F1_Thr_EUR"].values
+    cost_opt = fin_df["Total_Cost_Opt_Thr_EUR"].values
+    no_model_loss = fin_df["No_Model_Loss_EUR"].iloc[0]
+
+    b1 = ax.bar(x - w / 2, cost_f1, w, label="F1-Calibrated Threshold (τ*)", color="#3B82F6", edgecolor="black")
+    b2 = ax.bar(x + w / 2, cost_opt, w, label="Cost-Optimal Threshold (τ_cost*)", color="#10B981", edgecolor="black")
+    ax.axhline(no_model_loss, linestyle="--", color="#DC2626", linewidth=1.8, label=f"No-Model Fraud Loss (€{no_model_loss:,.0f})")
+
+    ax.set_title("(a) Total Financial Loss on Test Set (C_FP = €10 / Alert)", fontsize=11.5, fontweight="bold")
+    ax.set_ylabel("Total Cost = Missed Fraud EUR + Alert Cost EUR")
+    ax.set_xticks(x)
+    short_labels = [
+        m.replace("Baseline MLP (BCE)", "Baseline\nMLP")
+         .replace("Weighted MLP (Cost-Sensitive)", "Weighted\nMLP")
+         .replace("Focal Loss MLP", "Focal Loss\nMLP")
+         .replace("Optuna Focal MLP", "Optuna\nFocal MLP")
+         .replace("Tabular ResNet (Focal)", "Tabular\nResNet")
+         .replace("XGBoost (Baseline)", "XGBoost\n(Baseline)")
+         .replace("Hybrid Ensemble (MLP+XGB)", "Hybrid\nEnsemble")
+        for m in models
+    ]
+    ax.set_xticklabels(short_labels, fontsize=8.4)
+    ax.set_ylim(0, no_model_loss * 1.15)
+    ax.legend(frameon=True, loc="upper right", fontsize=8.5)
+    ax.grid(axis="y", linestyle="--")
+    for bar in b1:
+        h = bar.get_height()
+        ax.text(bar.get_x() + bar.get_width() / 2, h + 120, f"€{h:,.0f}", ha="center", va="bottom", fontsize=7.5, rotation=90)
+    for bar in b2:
+        h = bar.get_height()
+        ax.text(bar.get_x() + bar.get_width() / 2, h + 120, f"€{h:,.0f}", ha="center", va="bottom", fontsize=7.5, rotation=90)
+
+    # Panel B: Sensitivity curve across C_FP in [1, 50] EUR
+    ax = axes[1]
+    for m_name, losses in sensitivity_data.items():
+        color = MODEL_COLORS.get(m_name, "#333333")
+        ax.plot(fp_cost_grid, losses, marker="o", markersize=4.5, linewidth=2.2, label=m_name, color=color)
+    ax.set_title("(b) Sensitivity of Financial Loss to False Positive Cost (C_FP)", fontsize=11.5, fontweight="bold")
+    ax.set_xlabel("False Positive Investigation Cost C_FP (EUR)")
+    ax.set_ylabel("Total Test Set Financial Loss (EUR)")
+    ax.legend(frameon=True, loc="upper left", fontsize=8.5)
+    ax.grid(True, linestyle="--")
+
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    plt.savefig(out_path)
+    plt.close(fig)
+
+
+def plot_calibration_analysis(
+    y_test: np.ndarray,
+    raw_probs_dict: Dict[str, np.ndarray],
+    cal_results_dict: Dict[str, Dict[str, Any]],
+    out_path: str,
+) -> None:
+    """Generates Figure 13: Reliability Diagrams and ECE before vs. after Temperature Scaling."""
+    from src.v2_analysis import compute_calibration_curve_data
+
+    fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.5))
+
+    # Panel A: Reliability Diagram (Pre-Calibration)
+    ax = axes[0]
+    ax.plot([0, 1], [0, 1], linestyle="--", color="black", linewidth=1.3, label="Perfect Calibration")
+    for name, probs in raw_probs_dict.items():
+        confs, accs, _ = compute_calibration_curve_data(y_test, probs, n_bins=10)
+        ece_val = cal_results_dict[name]["ece_before"]
+        color = MODEL_COLORS.get(name, "#333333")
+        ax.plot(confs, accs, marker="o", linewidth=2.0, markersize=5, color=color, label=f"{name} (ECE={ece_val:.4f})")
+    ax.set_title("(a) Reliability Diagram Before Post-Hoc Calibration", fontsize=11.5, fontweight="bold")
+    ax.set_xlabel("Mean Predicted Fraud Probability")
+    ax.set_ylabel("Empirical Fraud Frequency")
+    ax.set_xlim(-0.02, 1.02)
+    ax.set_ylim(-0.02, 1.05)
+    ax.legend(frameon=True, loc="upper left", fontsize=8.2)
+    ax.grid(True, linestyle="--")
+
+    # Panel B: ECE Before vs After Temperature/Bias Scaling (log scale)
+    ax = axes[1]
+    models = list(cal_results_dict.keys())
+    x = np.arange(len(models))
+    w = 0.36
+    ece_b = [cal_results_dict[m]["ece_before"] for m in models]
+    ece_a = [cal_results_dict[m]["ece_after"] for m in models]
+
+    b1 = ax.bar(x - w / 2, ece_b, w, label="Before Calibration", color="#EF4444", edgecolor="black")
+    b2 = ax.bar(x + w / 2, ece_a, w, label="After Logit Calibration (T, b)", color="#10B981", edgecolor="black")
+    ax.set_yscale("log")
+    ax.set_title("(b) Expected Calibration Error (ECE, Log Scale — Lower is Better)", fontsize=11.5, fontweight="bold")
+    ax.set_ylabel("ECE (log scale)")
+    ax.set_xticks(x)
+    ax.set_xticklabels([m.replace(" (", "\n(") for m in models], fontsize=8.2)
+    ax.legend(frameon=True, loc="upper right")
+    ax.grid(axis="y", linestyle="--")
+    for bar in b1:
+        h = bar.get_height()
+        ax.text(bar.get_x() + bar.get_width() / 2, h * 1.15, f"{h:.4f}", ha="center", va="bottom", fontsize=7.5, rotation=90)
+    for bar in b2:
+        h = bar.get_height()
+        ax.text(bar.get_x() + bar.get_width() / 2, h * 1.15, f"{h:.4f}", ha="center", va="bottom", fontsize=7.5, rotation=90)
+    ax.set_ylim(min(min(ece_b), min(ece_a)) * 0.4, max(ece_b) * 4.5)
+
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    plt.savefig(out_path)
+    plt.close(fig)
+
+
+def plot_shap_mlp_vs_xgb(
+    shap_cmp_df: pd.DataFrame,
+    spearman_rho: float,
+    disagreement_counts: Dict[str, int],
+    out_path: str,
+) -> None:
+    """Generates Figure 14: Cross-Model SHAP Ranking (MLP vs. XGBoost) and Fraud Agreement Breakdown."""
+    fig, axes = plt.subplots(1, 2, figsize=(14.5, 5.8))
+
+    # Panel A: Top 12 features normalized SHAP importance (MLP vs XGBoost)
+    ax = axes[0]
+    top12 = shap_cmp_df.head(12).iloc[::-1]
+    y_pos = np.arange(len(top12))
+    h = 0.38
+    ax.barh(y_pos + h / 2, top12["MLP_Norm_SHAP"].values, h, label="Optuna Focal MLP (GradientExplainer)", color="#10B981", edgecolor="black")
+    ax.barh(y_pos - h / 2, top12["XGB_Norm_SHAP"].values, h, label="XGBoost (TreeExplainer)", color="#8B5CF6", edgecolor="black")
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(top12["Feature"].values, fontsize=9.5)
+    ax.set_xlabel("Relative Feature Importance (% of Total Mean |SHAP|)")
+    ax.set_title(f"(a) Global SHAP Alignment: MLP vs. XGBoost (Spearman ρ = {spearman_rho:.3f})", fontsize=11.5, fontweight="bold")
+    ax.legend(frameon=True, loc="lower right", fontsize=8.8)
+    ax.grid(axis="x", linestyle="--")
+
+    # Panel B: Breakdown of 74 Test Frauds Detection Agreement
+    ax = axes[1]
+    cats = [
+        "Caught by Both\n(MLP ∩ XGB)",
+        "Caught by MLP Only\n(Missed by XGB)",
+        "Caught by XGB Only\n(Missed by MLP)",
+        "Missed by Both\n(Hard Frauds)",
+    ]
+    vals = [
+        disagreement_counts["both_caught"],
+        disagreement_counts["mlp_only"],
+        disagreement_counts["xgb_only"],
+        disagreement_counts["both_missed"],
+    ]
+    bar_colors = ["#10B981", "#3B82F6", "#8B5CF6", "#DC2626"]
+    bars = ax.bar(cats, vals, color=bar_colors, edgecolor="black", width=0.58)
+    ax.set_title("(b) Error & Complementarity Analysis on 74 Held-Out Test Frauds", fontsize=11.5, fontweight="bold")
+    ax.set_ylabel("Number of Test Frauds (Total = 74)")
+    ax.set_ylim(0, max(vals) * 1.2)
+    ax.grid(axis="y", linestyle="--")
+    for bar, v in zip(bars, vals):
+        pct = 100.0 * v / 74.0
+        ax.text(bar.get_x() + bar.get_width() / 2, v + 1.0, f"{v}\n({pct:.1f}%)", ha="center", va="bottom", fontweight="bold", fontsize=10)
+
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    plt.savefig(out_path)
     plt.close(fig)
