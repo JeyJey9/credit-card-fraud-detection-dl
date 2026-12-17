@@ -20,6 +20,15 @@ st.set_page_config(
     page_title="Credit Card Fraud Detection Dashboard (V2)",
     layout="wide",
 )
+st.markdown(
+    """
+    <style>
+    [data-testid="stMetricValue"] { font-size: 1.45rem; }
+    [data-testid="stMetricLabel"] { font-size: 0.85rem; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_resource
@@ -219,11 +228,17 @@ def main():
 
         filter_type = st.radio(
             "Filter test subset:",
-            ["All Sampled (300)", "Fraud Only (74)", "Legitimate Only (226)"],
+            ["All Sampled (300)", "Fraud Only (74)", "MLP vs XGB Disagreements (Frauds)", "Legitimate Only (226)"],
             horizontal=True,
         )
+        mlp_thr_ref = float(art["mlp_config"]["threshold"])
+        xgb_thr_ref = float(test_metrics["XGBoost (Baseline)"]["threshold"])
         if "Fraud Only" in filter_type:
             valid_indices = np.where(y_exp == 1)[0]
+        elif "Disagreements" in filter_type:
+            valid_indices = np.where(
+                (y_exp == 1) & ((p_mlp >= mlp_thr_ref) != (p_xgb >= xgb_thr_ref))
+            )[0]
         elif "Legitimate Only" in filter_type:
             valid_indices = np.where(y_exp == 0)[0]
         else:
@@ -321,11 +336,11 @@ def main():
                 fp_cost_eur=fp_cost_eur,
             )
             m1, m2, m3, m4, m5 = st.columns(5)
-            m1.metric("No-Model Exposure", f"EUR {fm['no_model_loss_eur']:,.2f}", "74 Test Frauds")
-            m2.metric("Missed Fraud Loss (FN)", f"EUR {fm['fn_loss_eur']:,.2f}", f"{fm['fn']} Missed Frauds")
-            m3.metric("Alert Friction Cost (FP)", f"EUR {fm['fp_cost_total_eur']:,.2f}", f"{fm['fp']} False Positives")
-            m4.metric("Total Operational Loss", f"EUR {fm['total_cost_eur']:,.2f}")
-            m5.metric("Net Savings", f"EUR {fm['net_savings_eur']:,.2f}", f"{fm['savings_pct']:.2f}% Saved")
+            m1.metric("No-Model Exposure", f"€{fm['no_model_loss_eur']:,.2f}", "74 Test Frauds")
+            m2.metric("Missed Fraud (FN)", f"€{fm['fn_loss_eur']:,.2f}", f"{fm['fn']} Missed Frauds")
+            m3.metric("Alert Cost (FP)", f"€{fm['fp_cost_total_eur']:,.2f}", f"{fm['fp']} False Positives")
+            m4.metric("Total Cost", f"€{fm['total_cost_eur']:,.2f}")
+            m5.metric("Net Savings", f"€{fm['net_savings_eur']:,.2f}", f"{fm['savings_pct']:.2f}% Saved")
 
         st.divider()
         fc1, fc2 = st.columns(2)
